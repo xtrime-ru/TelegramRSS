@@ -5,8 +5,8 @@ namespace TelegramRSS;
 
 use Amp\Cancellation;
 use Amp\CancelledException;
+use Amp\Http\Client\Connection\ConnectionLimitingPool;
 use Amp\Http\Client\Connection\DefaultConnectionFactory;
-use Amp\Http\Client\Connection\UnlimitedConnectionPool;
 use Amp\Http\Client\HttpClient;
 use Amp\Http\Client\HttpClientBuilder;
 use Amp\Http\Client\Interceptor\AddRequestHeader;
@@ -16,13 +16,13 @@ use Amp\Http\HttpResponse;
 use Amp\Http\HttpStatus;
 use Amp\Http\Server\Response as ServerResponse;
 use Amp\Socket\DnsSocketConnector;
-use TelegramRSS\Cache\TelegramCache;
 use TelegramRSS\Cache\CacheContext;
-use TelegramRSS\Cache\CacheStatus;
-use TelegramRSS\Cache\CacheResult;
 use TelegramRSS\Cache\CacheEntry;
-use TelegramRSS\Cache\PeerCache;
 use TelegramRSS\Cache\CacheReadMode;
+use TelegramRSS\Cache\CacheResult;
+use TelegramRSS\Cache\CacheStatus;
+use TelegramRSS\Cache\PeerCache;
+use TelegramRSS\Cache\TelegramCache;
 use UnexpectedValueException;
 
 use function Amp\async;
@@ -43,7 +43,8 @@ class TgClient
     private ?bool $isPremium = null;
     public const MESSAGE_CLIENT_UNAVAILABLE = 'Telegram connection error...';
     private string $apiUrl;
-    private HttpClient $client;
+    private readonly HttpClient $apiClient;
+    private readonly HttpClient $mediaClient;
     private readonly TelegramCache $cache;
 
     /**
@@ -59,20 +60,26 @@ class TgClient
         $password = $password ?: Config::getInstance()->get('client.password');
         $this->apiUrl = "http://$address:$port";
         if ($httpClient !== null) {
-            $this->client = $httpClient;
+            $this->apiClient = $httpClient;
+            $this->mediaClient = $httpClient;
             return;
         }
-        $builder = (new HttpClientBuilder())
-            ->usingPool(new UnlimitedConnectionPool(new DefaultConnectionFactory(new DnsSocketConnector())))
-            ->retry(0)
-        ;
+        $builder = (new HttpClientBuilder())->retry(0);
 
         if ($username || $password) {
             $base64 = base64_encode("{$username}:{$password}");
             $builder = $builder->intercept(new AddRequestHeader('Authorization', "Basic $base64"));
         }
 
-        $this->client = $builder->build();
+        $apiConnectionLimit = Config::getInstance()->get('client.api_connection_limit');
+        $mediaConnectionLimit = Config::getInstance()->get('client.media_connection_limit');
+        $connectionFactory = new DefaultConnectionFactory(new DnsSocketConnector());
+        $this->apiClient = $builder
+            ->usingPool(ConnectionLimitingPool::byAuthority($apiConnectionLimit, $connectionFactory))
+            ->build();
+        $this->mediaClient = $builder
+            ->usingPool(ConnectionLimitingPool::byAuthority($mediaConnectionLimit, $connectionFactory))
+            ->build();
     }
 
     /**
@@ -425,8 +432,9 @@ class TgClient
         $request->setTcpConnectTimeout(0.1);
         $request->setTlsHandshakeTimeout(0.1);
         $this->cache->checkCooldown($peer);
+        $client = $responseType === 'media' ? $this->mediaClient : $this->apiClient;
         try {
-            $response = $this->client->request($request, $cancellation);
+            $response = $client->request($request, $cancellation);
         } catch (CancelledException $e) {
             throw $e;
         } catch (\Throwable $e) {

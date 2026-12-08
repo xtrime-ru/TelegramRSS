@@ -5,6 +5,7 @@ namespace TelegramRSS;
 
 
 class Config {
+
     private static Config $instance;
     /** @var array<string, mixed> */
     public array $config;

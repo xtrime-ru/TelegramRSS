@@ -1,4 +1,5 @@
 <?php
+
 global $options;
 if (
     getenv('RPM') === false
@@ -38,6 +39,8 @@ return [
         'port' => (string) (getenv('TELEGRAM_CLIENT_PORT') ?? '9503'),
         'username' => (string) (getenv('TELEGRAM_CLIENT_USERNAME')),
         'password' => (string) (getenv('TELEGRAM_CLIENT_PASSWORD')),
+        'api_connection_limit' => (int) (getenv('TELEGRAM_CLIENT_API_CONNECTION_LIMIT') ?: 50),
+        'media_connection_limit' => (int) (getenv('TELEGRAM_CLIENT_MEDIA_CONNECTION_LIMIT') ?: 50),
     ],
     'access' => [
         'rpm' => (int) getenv('RPM'),

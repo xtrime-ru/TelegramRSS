@@ -17,6 +17,8 @@ use Amp\Http\Server\SocketHttpServer;
 use Amp\TimeoutCancellation;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
+use PHPUnit\Framework\Attributes\PreserveGlobalState;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use Psr\Log\LoggerInterface;
@@ -77,9 +79,13 @@ final class RequestCancellationIntegrationTest extends TestCase
         }
     }
 
+    #[RunInSeparateProcess]
+    #[PreserveGlobalState(false)]
     #[DataProvider('disconnectPhases')]
     public function testDisconnectClosesUpstreamConnectionAndSharedClientRemainsUsable(bool $streaming): void
     {
+        define('ROOT_DIR', dirname(__DIR__));
+        $GLOBALS['options'] = ['docker' => false];
         $started = new DeferredFuture;
         $closed = new DeferredFuture;
         $release = new DeferredFuture;
