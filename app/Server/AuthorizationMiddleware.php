@@ -64,7 +64,11 @@ class AuthorizationMiddleware implements Middleware
             if ($user->isBanned()) {
                 $cacheDetail = 'ban';
                 $retryAfter = $user->getBanRemainingSeconds();
-                throw new ClientException($request->getClient(), "Time to unlock access: {$user->getBanDuration()}", HttpStatus::TOO_MANY_REQUESTS);
+                if ($retryAfter === null) {
+                    throw new ClientException($request->getClient(), 'Access blocked', HttpStatus::FORBIDDEN);
+                }
+                $message = 'Time to unlock access: ' . gmdate('H:i:s', $retryAfter);
+                throw new ClientException($request->getClient(), $message, HttpStatus::TOO_MANY_REQUESTS);
             }
             $user->addRequest();
             if ($user->isRateLimited()) {

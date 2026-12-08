@@ -426,7 +426,8 @@ final class TelegramCacheTest extends TestCase
                 $request = $this->request($format);
                 $request->setAttribute('user', new User(0));
                 $response = $this->handle($client, $request, $format);
-                self::assertSame([429, null], [$response->getStatus(), $response->getHeader('Retry-After')]);
+                self::assertSame([403, null], [$response->getStatus(), $response->getHeader('Retry-After')]);
+                self::assertSame('Access blocked', $response->getReason());
                 self::assertSame('TelegramRSS; fwd=bypass; detail=ban', $response->getHeader('Cache-Status'));
                 Config::getInstance()->config['access']['forbidden_referer_regex'] = 'evil';
                 self::assertSame(403, $this->handle($client, $this->request($format, extra: ['referer' => 'https://evil.test']), $format)->getStatus());
@@ -459,6 +460,7 @@ final class TelegramCacheTest extends TestCase
         foreach ([60, 43] as $remaining) {
             $response = $request();
             self::assertSame([429, (string) $remaining], [$response->getStatus(), $response->getHeader('Retry-After')]);
+            self::assertSame('Time to unlock access: ' . gmdate('H:i:s', $remaining), $response->getReason());
             self::assertSame('TelegramRSS; fwd=bypass; detail=ban', $response->getHeader('Cache-Status'));
             ClockMock::sleep(17);
         }
