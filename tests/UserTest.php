@@ -68,12 +68,17 @@ final class UserTest extends TestCase
         $user->addError('first', '/rss/test');
         self::assertFalse($user->isBanned());
         $user->addError('second', '/rss/test');
-        self::assertSame('00:01:00', $user->getBanDuration());
-        ClockMock::sleep(61);
+        self::assertSame('00:05:00', $user->getBanDuration());
+        ClockMock::sleep(301);
         self::assertFalse($user->isBanned());
         $user->addError('third', '/rss/test');
         $user->addError('fourth', '/rss/test');
-        self::assertSame('00:05:00', $user->getBanDuration());
+        self::assertSame('01:00:00', $user->getBanDuration());
+        foreach ([86400, 604800, 2592000, 2592000] as $seconds) {
+            ClockMock::sleep($user->getBanRemainingSeconds());
+            $user->addBan();
+            self::assertSame($seconds, $user->getBanRemainingSeconds());
+        }
     }
 
     public function testRestartKeepsErrorsAndBansButResetsQuotasAndAppliesCurrentSettings(): void
@@ -82,7 +87,7 @@ final class UserTest extends TestCase
         $feed = $access->getOrCreateUser('reader');
         $this->consume($feed, 3);
         $feed->addError("Первая строка 👋\nвторая строка", '/rss/test');
-        $access->getOrCreateUser('reader', 'media')->addBan();
+        $access->getOrCreateUser('banned', 'media')->addBan();
         // Trigger the periodic dump without waiting for the real event-loop timer.
         (new ReflectionMethod(AccessControl::class, 'saveUsers'))->invoke($access);
         self::assertStringContainsString('Первая строка 👋', file_get_contents(ROOT_DIR . '/cache/users.cache'));
@@ -92,11 +97,14 @@ final class UserTest extends TestCase
         $restored = new AccessControl();
         self::assertSame($feed->errors, $restored->getOrCreateUser('reader')->errors);
         self::assertSame([false, false, false, true], $this->consume($restored->getOrCreateUser('reader'), 4));
-        $media = $restored->getOrCreateUser('reader', 'media');
+        self::assertSame([false, false, false, false, true], $this->consume($restored->getOrCreateUser('reader', 'media'), 5));
+        $media = $restored->getOrCreateUser('banned', 'media');
+        $text = $restored->getOrCreateUser('banned');
         self::assertTrue($media->isBanned());
-        ClockMock::sleep(61);
+        self::assertSame(300, $text->getBanRemainingSeconds());
+        ClockMock::sleep(301);
         self::assertFalse($media->isBanned());
-        self::assertSame([false, false, false, false, true], $this->consume($media, 5));
+        self::assertFalse($text->isBanned());
     }
 
     public function testOriginalAndJSONLRecordsLoadDespiteBrokenLines(): void

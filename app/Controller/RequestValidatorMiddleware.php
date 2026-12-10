@@ -63,7 +63,7 @@ class RequestValidatorMiddleware implements Middleware
 
         if (Config::getInstance()->get('access.only_public_channels')) {
             if (preg_match('/[^\w\-@]/', $channel)) {
-                throw new ClientException($client, 'WRONG NAME', 404);
+                throw new InvalidChannelException('WRONG NAME', 404);
             }
 
             if (preg_match('/bot$/i', $channel)) {
@@ -73,7 +73,7 @@ class RequestValidatorMiddleware implements Middleware
 
         $error = ForbiddenPeers::check($channel);
         if ($error !== null) {
-            throw new ClientException($client, $error, 403);
+            throw InvalidChannelException::fromThrowable(new ClientException($client, $error, 403));
         }
     }
 
@@ -82,7 +82,11 @@ class RequestValidatorMiddleware implements Middleware
         $client = $request->getClient();
         /** @var string $channel */
         $channel = $request->getAttribute('channel');
-        $info = $this->tgClient->getInfo($channel, context: $context, cancellation: $request->getCancellation());
+        try {
+            $info = $this->tgClient->getInfo($channel, context: $context, cancellation: $request->getCancellation());
+        } catch (\UnexpectedValueException $exception) {
+            throw InvalidChannelException::fromThrowable($exception);
+        }
         $isChannel = in_array($info['type'], ['channel', 'supergroup']);
         if (
             Config::getInstance()->get('access.only_public_channels') &&

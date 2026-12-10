@@ -19,6 +19,7 @@ use PHPUnit\Framework\Attributes\PreserveGlobalState;
 use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
+use Psr\Log\NullLogger;
 use ReflectionClass;
 use ReflectionProperty;
 use Symfony\Bridge\PhpUnit\ClockMock;
@@ -442,7 +443,56 @@ final class TelegramCacheTest extends TestCase
             Config::getInstance()->config['access']['forbidden_peer_regex'] = '';
             (new ReflectionProperty(ForbiddenPeers::class, 'regex'))->setValue(null, null);
         }
-        self::assertSame(404, $this->handle($client, $this->request(channel: 'bad!name'))->getStatus());
+        self::assertSame($count, count($api->calls));
+    }
+
+    public function testInvalidChannelUsesTheSameErrorThresholdAndBansBothRequestTypes(): void
+    {
+        ClockMock::withClockMock(1000);
+        [, , $api, $client] = $this->createClient();
+        $access = $this->accessControlForTest(['reader' => ['password' => 'secret', 'errors_limit' => 1]]);
+        $authHeaders = ['authorization' => 'Basic ' . base64_encode('reader:secret')];
+        $api->handlers['getInfo'] = fn ($r, $peer) => match ($peer) {
+            'invalid' => $api->error($r, 'USERNAME_INVALID'),
+            'unoccupied' => $api->error($r, 'USERNAME_NOT_OCCUPIED'),
+            'missing' => $api->error($r, 'This peer is not present in the internal peer database'),
+            default => $api->response($r, ['type' => 'channel']),
+        };
+
+        $invalid = fn () => $this->handle($client, $this->request(channel: 'invalid', extra: $authHeaders), access: $access);
+        self::assertSame('USERNAME_INVALID', $invalid()->getReason());
+        self::assertFalse($access->getOrCreateUser('reader')->isBanned());
+        self::assertSame('USERNAME_INVALID', $invalid()->getReason());
+
+        $count = count($api->calls);
+        ClockMock::sleep(60);
+        $media = fn () => $this->handle($client, $this->request('media', ip: '192.0.2.2', extra: $authHeaders), 'media', access: $access);
+        $response = $media();
+        self::assertSame([429, '240'], [$response->getStatus(), $response->getHeader('Retry-After')]);
+        self::assertSame($count, count($api->calls));
+        ClockMock::sleep(240);
+        self::assertSame(206, $media()->getStatus());
+
+        for ($attempt = 0; $attempt < 3; $attempt++) {
+            $response = $this->handle($client, $this->request('media', 'unoccupied'), 'media', access: $access);
+            self::assertSame('USERNAME_NOT_OCCUPIED', $response->getReason());
+        }
+        self::assertSame('300', $this->handle($client, $this->request(), access: $access)->getHeader('Retry-After'));
+
+        $response = $this->handle($client, $this->request(channel: 'missing', ip: '192.0.2.6'), access: $access);
+        self::assertSame('This peer is not present in the internal peer database', $response->getReason());
+        self::assertSame('300', $this->handle($client, $this->request(ip: '192.0.2.6'), access: $access)->getHeader('Retry-After'));
+
+        (new ReflectionProperty(ForbiddenPeers::class, 'peers'))->setValue(null, [
+            'cachedinvalid' => 'USERNAME_INVALID',
+            'cachedmissing' => 'This peer is not present in the internal peer database',
+        ]);
+        $count = count($api->calls);
+        foreach ([['cachedinvalid', 403], ['cachedmissing', 403], ['bad!name', 404]] as $i => [$channel, $status]) {
+            $ip = '192.0.2.' . ($i + 3);
+            self::assertSame($status, $this->handle($client, $this->request(channel: $channel, ip: $ip), access: $access)->getStatus());
+            self::assertSame('300', $this->handle($client, $this->request(ip: $ip), access: $access)->getHeader('Retry-After'));
+        }
         self::assertSame($count, count($api->calls));
     }
 
@@ -457,7 +507,7 @@ final class TelegramCacheTest extends TestCase
             $request->setAttribute('user', $user);
             return $this->handle($client, $request, 'media');
         };
-        foreach ([60, 43] as $remaining) {
+        foreach ([300, 283] as $remaining) {
             $response = $request();
             self::assertSame([429, (string) $remaining], [$response->getStatus(), $response->getHeader('Retry-After')]);
             self::assertSame('Time to unlock access: ' . gmdate('H:i:s', $remaining), $response->getReason());
@@ -465,9 +515,35 @@ final class TelegramCacheTest extends TestCase
             ClockMock::sleep(17);
         }
         self::assertSame([], $api->calls);
-        ClockMock::sleep(26);
+        ClockMock::sleep(266);
         $response = $request();
         self::assertSame([206, null], [$response->getStatus(), $response->getHeader('Retry-After')]);
+    }
+
+    public function testOnlyPeerPolicyErrorsCountAndShareTheEscalatingBanAcrossRoutes(): void
+    {
+        ClockMock::withClockMock(1000);
+        [, , $api, $client] = $this->createClient();
+        $ip = '192.0.2.1';
+        $access = $this->accessControlForTest([$ip => ['media_errors_limit' => 0]]);
+        $api->handlers['getInfo'] = fn ($r, $peer) => match ($peer) {
+            'empty' => $api->error($r, 'Empty message'),
+            'unexpected' => $api->error($r, 'Invalid API response: expected array', 502),
+            'private' => $api->error($r, 'CHANNEL_PRIVATE', 403),
+            default => $api->response($r, ['type' => 'channel']),
+        };
+        $text = fn (string $channel) => $this->handle($client, $this->request(channel: $channel), access: $access);
+        $media = fn (string $channel) => $this->handle($client, $this->request('media', $channel), 'media', access: $access);
+
+        self::assertSame(400, $text('empty')->getStatus());
+        self::assertSame(502, $text('unexpected')->getStatus());
+        self::assertSame([], $access->getOrCreateUser($ip)->errors);
+        self::assertSame(403, $text('private')->getStatus());
+        self::assertSame('300', $media('test')->getHeader('Retry-After'));
+
+        ClockMock::sleep(300);
+        self::assertSame(403, $media('private')->getStatus());
+        self::assertSame('3600', $text('test')->getHeader('Retry-After'));
     }
 
     public function testMissingMessagesAreRetriedAndDisablingCacheAlwaysLoadsFreshData(): void
@@ -954,7 +1030,7 @@ final class TelegramCacheTest extends TestCase
     /**
      * @param 'json'|'rss'|'media' $format
      */
-    private function handle(TgClient $client, Request $request, string $format = 'json', ?AuthorizationMiddleware $auth = null): Response
+    private function handle(TgClient $client, Request $request, string $format = 'json', ?AuthorizationMiddleware $auth = null, ?AccessControl $access = null): Response
     {
         $validator = new RequestValidatorMiddleware($client, true);
         $controller = match ($format) {
@@ -962,7 +1038,9 @@ final class TelegramCacheTest extends TestCase
             'rss' => new RSSController($client),
             'media' => new MediaController($client),
         };
-        return stackMiddleware($controller, $auth ?? new AuthorizationMiddleware(), $validator,
-            new CacheMiddleware($client, $validator, $format))->handleRequest($request);
+        $handler = stackMiddleware($controller, $auth ?? new AuthorizationMiddleware(), $validator,
+            new CacheMiddleware($client, $validator, $format));
+        return $access === null ? $handler->handleRequest($request)
+            : (new AccessLoggerMiddleware(new NullLogger(), $access))->handleRequest($request, $handler);
     }
 }

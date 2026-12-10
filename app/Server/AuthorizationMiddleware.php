@@ -10,7 +10,7 @@ use Amp\Http\Server\Request;
 use Amp\Http\Server\RequestHandler;
 use Amp\Http\Server\Response;
 use TelegramRSS\AccessControl\User;
-use TelegramRSS\TgClient;
+use TelegramRSS\Controller\InvalidChannelException;
 use TelegramRSS\Config;
 use TelegramRSS\Cache\FloodWaitException;
 
@@ -67,7 +67,7 @@ class AuthorizationMiddleware implements Middleware
                 if ($retryAfter === null) {
                     throw new ClientException($request->getClient(), 'Access blocked', HttpStatus::FORBIDDEN);
                 }
-                $message = 'Time to unlock access: ' . gmdate('H:i:s', $retryAfter);
+                $message = 'Time to unlock access: ' . ($user->getBanDuration($retryAfter) ?? '00:00:00');
                 throw new ClientException($request->getClient(), $message, HttpStatus::TOO_MANY_REQUESTS);
             }
             $user->addRequest();
@@ -91,7 +91,7 @@ class AuthorizationMiddleware implements Middleware
         } catch (CancelledException $e) {
             throw $e;
         } catch (\Throwable $e) {
-            if (!self::isErrorAllowed($e->getMessage()) && $user !== null) {
+            if ($user !== null && InvalidChannelException::countsTowardBan($e)) {
                 $user->addError($e->getMessage(), (string)$request->getUri());
             }
             $errors = array_merge($user->errors, [$e->getMessage()]);
@@ -125,12 +125,5 @@ class AuthorizationMiddleware implements Middleware
             return false;
         }
         return true;
-    }
-
-    private static function isErrorAllowed(string $error):bool {
-        return
-            $error == TgClient::MESSAGE_CLIENT_UNAVAILABLE
-            || str_starts_with($error, 'FLOOD_WAIT')
-        ;
     }
 }

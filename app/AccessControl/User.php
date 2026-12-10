@@ -28,13 +28,11 @@ class User
     private const BAN_TTL = '-24 hours';
 
     private const BAN_DURATION_STEPS = [
-        1 * 60,
         5 * 60,
-        30 * 60,
         60 * 60,
-        6 * 60 * 60,
-        12 * 60 * 60,
         24 * 60 * 60,
+        7 * 24 * 60 * 60,
+        30 * 24 * 60 * 60,
     ];
 
     public function __construct(?int $rpmLimit = null, ?int $errorsLimit = null)
@@ -147,10 +145,10 @@ class User
         return $this->rpmLimit === 0 || $this->banUntilTs > time();
     }
 
-    public function getBanDuration(): ?string
+    public function getBanDuration(?int $seconds = null): ?string
     {
-        $seconds = $this->getBanRemainingSeconds();
-        return $seconds > 0 ? gmdate('H:i:s', $seconds) : null;
+        $seconds ??= $this->getBanRemainingSeconds();
+        return $seconds > 0 ? sprintf('%02d:%s', intdiv($seconds, 3600), gmdate('i:s', $seconds)) : null;
     }
 
     public function getBanRemainingSeconds(): ?int
@@ -171,7 +169,12 @@ class User
             }
         }
         $this->banUntilTs = time() + $this->banLastDuration;
+    }
 
+    public function shareBanWith(self $other): void
+    {
+        $this->banUntilTs = $other->banUntilTs = max($this->banUntilTs, $other->banUntilTs);
+        $this->banLastDuration = $other->banLastDuration = max($this->banLastDuration, $other->banLastDuration);
     }
 
     public function addError(string $reason, string $url): void

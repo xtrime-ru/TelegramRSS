@@ -146,7 +146,12 @@ class AccessControl
     {
         $media = $type === 'media';
         $collection = $media ? 'mediaUsers' : 'users';
-        return $this->{$collection}[$clientKey] ??= $this->configuredUser($clientKey, $media);
+        $otherCollection = $media ? 'users' : 'mediaUsers';
+        $user = $this->{$collection}[$clientKey] ??= $this->configuredUser($clientKey, $media);
+        if (isset($this->{$otherCollection}[$clientKey])) {
+            $user->shareBanWith($this->{$otherCollection}[$clientKey]);
+        }
+        return $user;
     }
 
     private function configuredUser(string $clientKey, bool $media, ?User $user = null): User
